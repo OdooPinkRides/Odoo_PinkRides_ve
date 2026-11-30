@@ -2,7 +2,7 @@
 
 import logging
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import requests
 import urllib3
@@ -38,6 +38,21 @@ class CurrencyRate(models.Model):
         'CNY': 'yuan',
         'TRY': 'lira',
         'RUB': 'rublo',
+    }
+    BCV_SPANISH_MONTHS = {
+        'enero': 1,
+        'febrero': 2,
+        'marzo': 3,
+        'abril': 4,
+        'mayo': 5,
+        'junio': 6,
+        'julio': 7,
+        'agosto': 8,
+        'septiembre': 9,
+        'setiembre': 9,
+        'octubre': 10,
+        'noviembre': 11,
+        'diciembre': 12,
     }
 
     # _sql_constraints = [('unique_name', 'CHECK(1=1)', 'Only one currency rate per day allowed!')]
@@ -114,8 +129,51 @@ class CurrencyRate(models.Model):
         # 3. Si pasa la validación (o si el campo 'name' no se modificó), se realiza la escritura
         return super().write(vals)
 
-    def _fetch_bcv_rates(self):
-        """Obtiene y parsea las tasas publicadas en el portal del BCV."""
+    @classmethod
+    def _parse_bcv_fecha_valor(cls, html):
+        """Extrae la Fecha Valor oficial publicada en el bloque cambiario del portal BCV."""
+        # 1. Buscar el span 'date-display-single' asociado al texto 'Fecha Valor'
+        target_span = None
+        for node in html.find_all(string=re.compile(r'Fecha\s+Valor', re.IGNORECASE)):
+            parent = node.parent
+            if parent:
+                span = parent.find('span', {'class': 'date-display-single'})
+                if not span and parent.parent:
+                    span = parent.parent.find('span', {'class': 'date-display-single'})
+                if span:
+                    target_span = span
+                    break
+        if not target_span:
+            target_span = html.find('span', {'class': 'date-display-single'})
+
+        if not target_span:
+            return None
+
+        # Preferir el atributo ISO content="2026-12-01T00:00:00-04:00"
+        iso_content = (target_span.get('content') or '').strip()
+        iso_match = re.match(r'^(\d{4}-\d{2}-\d{2})', iso_content)
+        if iso_match:
+            try:
+                return datetime.strptime(iso_match.group(1), '%Y-%m-%d').date()
+            except ValueError:
+                pass
+
+        # Respaldo: texto en español "Martes, 01 Diciembre 2026"
+        text = ' '.join(target_span.get_text(' ', strip=True).split()).lower()
+        txt_match = re.search(r'(\d{1,2})\s+([a-záéíóú]+)\s+(\d{4})', text)
+        if txt_match:
+            day_num = int(txt_match.group(1))
+            month_num = cls.BCV_SPANISH_MONTHS.get(txt_match.group(2))
+            year_num = int(txt_match.group(3))
+            if month_num:
+                try:
+                    return date(year_num, month_num, day_num)
+                except ValueError:
+                    pass
+        return None
+
+    def _fetch_bcv_payload(self):
+        """Obtiene tasas y Fecha Valor oficial publicadas en el portal del BCV."""
         headers = {
             "User-Agent": "Mozilla/5.0 (compatible; Odoo-BCV-RateUpdater/1.0)",
         }
@@ -129,7 +187,7 @@ class CurrencyRate(models.Model):
             response.raise_for_status()
         except requests.RequestException as exc:
             _logger.warning("BCV rate update: error al consultar %s: %s", self.BCV_URL, exc)
-            return {}
+            return {}, None
 
         html = BeautifulSoup(response.text, "html.parser")
         parsed_rates = {}
@@ -155,6 +213,13 @@ class CurrencyRate(models.Model):
                 continue
             if rate_value > 0:
                 parsed_rates[currency_code] = rate_value
+
+        fecha_valor = self._parse_bcv_fecha_valor(html)
+        return parsed_rates, fecha_valor
+
+    def _fetch_bcv_rates(self):
+        """Obtiene y parsea las tasas publicadas en el portal del BCV."""
+        parsed_rates, _fecha_valor = self._fetch_bcv_payload()
         return parsed_rates
 
     def _upsert_bcv_rates(self, rates_by_date):
@@ -249,17 +314,37 @@ class CurrencyRate(models.Model):
         return total_changes
 
     def central_bank(self):
-        parsed_rates = self._fetch_bcv_rates()
+        """
+        Actualiza tasas BCV respetando la Fecha Valor oficial:
+        - Nunca sobrescribe la tasa del día hábil actual cuando el BCV publica la del día siguiente en la tarde.
+        - Cuando la Fecha Valor corresponde al próximo día hábil tras fin de semana o feriado (ej. lunes),
+          replica automáticamente esa tasa en sábado, domingo y días feriados intermedios para que
+          las facturas de fin de semana tomen la tasa oficial del lunes.
+        """
+        parsed_rates, fecha_valor = self._fetch_bcv_payload()
         if not parsed_rates:
             _logger.warning("BCV rate update: no se pudieron obtener tasas válidas del BCV.")
             return False
 
-        rate_date = datetime.now(timezone('America/Caracas')).date()
-        changes = self._upsert_bcv_rates({rate_date: parsed_rates})
+        today_ve = datetime.now(timezone('America/Caracas')).date()
+        effective_date = fecha_valor or today_ve
+        rates_by_date = {effective_date: parsed_rates}
+
+        gap_days = (effective_date - today_ve).days
+        if 0 < gap_days <= 7:
+            # Si hoy es sábado/domingo, incluir desde hoy; si hoy es día hábil (ej. viernes tarde),
+            # comenzar desde mañana (sábado) para no sobrescribir la tasa oficial de hoy.
+            fill_start = today_ve if today_ve.weekday() >= 5 else (today_ve + timedelta(days=1))
+            cursor = fill_start
+            while cursor < effective_date:
+                rates_by_date[cursor] = parsed_rates
+                cursor += timedelta(days=1)
+
+        changes = self._upsert_bcv_rates(rates_by_date)
         if not changes:
             _logger.info(
-                "BCV rate update: las tasas del %s ya estaban actualizadas.",
-                rate_date,
+                "BCV rate update: las tasas para %s ya estaban actualizadas.",
+                sorted(rates_by_date.keys()),
             )
         return True
 
@@ -323,7 +408,11 @@ class CurrencyRate(models.Model):
         return rates_by_date
 
     def sync_bcv_history(self, date_from=None, date_to=None):
-        """Sincroniza tasas históricas oficiales del BCV desde date_from hasta date_to."""
+        """
+        Sincroniza tasas históricas oficiales del BCV desde date_from hasta date_to.
+        Para fines de semana y feriados bancarios (días sin publicación BCV), asigna la tasa
+        del próximo día hábil oficial (ej. tasa del lunes para sábado y domingo).
+        """
         today_ve = datetime.now(timezone('America/Caracas')).date()
         start_date = (
             fields.Date.from_string(date_from)
@@ -339,8 +428,10 @@ class CurrencyRate(models.Model):
             raise UserError(_("La fecha inicial no puede ser mayor que la fecha final."))
 
         headers = {"User-Agent": "Mozilla/5.0 (compatible; Odoo-BCV-RateUpdater/1.0)"}
+        # Extender la consulta unos días hacia adelante para cubrir el lunes siguiente si end_date cae en fin de semana
+        fetch_end = end_date + timedelta(days=7)
         all_published = {}
-        for url in self._bcv_quarter_xls_urls(start_date, end_date):
+        for url in self._bcv_quarter_xls_urls(start_date, fetch_end):
             try:
                 response = requests.get(
                     url,
@@ -354,20 +445,33 @@ class CurrencyRate(models.Model):
                 continue
             all_published.update(self._parse_bcv_xls_bytes(response.content))
 
+        # Incluir también la tasa vigente del portal BCV (Fecha Valor actual / próximo día hábil)
+        portal_rates, portal_date = self._fetch_bcv_payload()
+        if portal_rates and portal_date and portal_date not in all_published:
+            all_published[portal_date] = portal_rates
+
         if not all_published:
             _logger.warning("BCV history sync: no se encontraron datos en los archivos del BCV.")
             return 0
 
-        filtered = {
-            d: rates for d, rates in all_published.items() if start_date <= d <= end_date
-        }
-        # Si date_from cae en fin de semana o feriado, sembrar con la última tasa publicada anterior
-        if start_date not in filtered:
-            prior_dates = [d for d in all_published if d < start_date]
-            if prior_dates:
-                filtered[start_date] = all_published[max(prior_dates)]
+        published_dates = sorted(all_published.keys())
+        filled = {}
+        cursor = start_date
+        while cursor <= end_date:
+            if cursor in all_published:
+                filled[cursor] = all_published[cursor]
+            else:
+                # Fin de semana o feriado: asignar la tasa del próximo día hábil BCV (lunes / siguiente hábil)
+                next_dates = [d for d in published_dates if d > cursor]
+                if next_dates:
+                    filled[cursor] = all_published[next_dates[0]]
+                else:
+                    prior_dates = [d for d in published_dates if d < cursor]
+                    if prior_dates:
+                        filled[cursor] = all_published[prior_dates[-1]]
+            cursor += timedelta(days=1)
 
-        return self._upsert_bcv_rates(filtered)
+        return self._upsert_bcv_rates(filled)
 
     def funcion_actualiza_coste_precio_venta(self):
         lista2 = self.env['product.product'].search([])
