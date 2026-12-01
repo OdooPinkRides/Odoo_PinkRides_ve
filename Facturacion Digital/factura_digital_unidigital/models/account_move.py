@@ -125,8 +125,8 @@ class AccountMove(models.Model):
 
             rec._validate_unidigital_partner()
 
-            seq_doc = rec.journal_id.doc_sequence_id
-            seq_ctrl = rec.journal_id.ctrl_sequence_id
+            seq_doc = rec.journal_id.doc_sequence_id.sudo()
+            seq_ctrl = rec.journal_id.ctrl_sequence_id.sudo()
             old_doc_next = seq_doc.number_next_actual if seq_doc else False
             old_ctrl_next = seq_ctrl.number_next_actual if seq_ctrl else False
 
@@ -173,7 +173,7 @@ class AccountMove(models.Model):
     def enviar_fact_digital(self):
         """Construye y envía el JSON del documento fiscal hacia Unidigital basándose en la especificación exacta."""
         for move in self:
-            company = move.company_id
+            company = move.company_id.sudo()
 
             # 1. Obtener Token y Serie
             company.unidg_get_token()

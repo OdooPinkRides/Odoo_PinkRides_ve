@@ -42,7 +42,7 @@ class ResCompany(models.Model):
 
     def unidg_get_token(self):
         """Genera el hash SHA-512 de la contraseña y solicita el Token JWT + SerieStrongId a Unidigital."""
-        for company in self:
+        for company in self.sudo():
             if not company.url or not company.enpoint or not company.unidg_api_user or not company.unidg_api_password:
                 raise UserError(_("Por favor, complete todas las credenciales antes de validar el token."))
 
