@@ -8,7 +8,7 @@
        Módulo base localizacion contable  18
        Colaborador: Ing. Darrell Sojo
     """,
-    'version': '18.0',
+    'version': '19.0.18.1',
     'author': 'Ing.Darrell Sojo',
     'category': 'Módulo base localizacion contable  V19',
 
