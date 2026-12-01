@@ -629,10 +629,9 @@ class AccountMove(models.Model):
 
     @api.onchange('tasa')
     def act_tasa(self):
-        busca=self.env['res.currency.rate'].search([('currency_id','=',self.company_id.currency_sec_id.id),('name','<=',self.invoice_date)],order='name desc',limit=1)
-        if busca:
-            if busca.inverse_company_rate!=self.tasa:
-                busca.write({'inverse_company_rate':self.tasa,})
+        # La tasa en account.move es de solo lectura (calculada desde res.currency.rate);
+        # no debe intentar sobrescribir inverse_company_rate en la tabla global de monedas.
+        return
             """self._onchange_quick_edit_line_ids()
             self._compute_tax_totals()
             self._compute_quick_encoding_vals()
