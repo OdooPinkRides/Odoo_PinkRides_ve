@@ -3,6 +3,7 @@
 import json
 import logging
 import requests
+import textwrap
 
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError
@@ -366,10 +367,30 @@ class AccountMove(models.Model):
                 
                 grand_total_conv = round(grand_total * exchange_rate, 2)
 
-            # Limpiar HTML del campo narration para Note1
+            # Limpiar HTML del campo narration y dividir cada ~30 caracteres sin cortar palabras
             note1_clean = ""
+            note2_clean = ""
+            note3_clean = ""
             if move.narration:
-                note1_clean = html2plaintext(move.narration).strip()
+                raw_note = html2plaintext(move.narration).strip()
+                wrapped_lines = []
+                for raw_line in raw_note.splitlines():
+                    cleaned = " ".join(raw_line.split())
+                    if cleaned:
+                        wrapped_lines.extend(
+                            textwrap.wrap(
+                                cleaned,
+                                width=30,
+                                break_long_words=False,
+                                break_on_hyphens=False,
+                            )
+                        )
+                if len(wrapped_lines) >= 1:
+                    note1_clean = wrapped_lines[0]
+                if len(wrapped_lines) >= 2:
+                    note2_clean = wrapped_lines[1]
+                if len(wrapped_lines) >= 3:
+                    note3_clean = "\n".join(wrapped_lines[2:])
 
             doc_num_source = getattr(move, 'invoice_number_next', False) or move.proximo_doc or "0"
             doc_num_digits = ''.join(filter(str.isdigit, str(doc_num_source)))
@@ -444,8 +465,8 @@ class AccountMove(models.Model):
                 # El backend Voltx escribe MARCA/PLACA/VIN (≤35) en Términos y
                 # Condiciones (narration); va sin el prefijo "NOTA: " y Note2 no se usa.
                 "Note1": note1_clean,
-                "Note2": "",
-                "Note3": "",
+                "Note2": note2_clean,
+                "Note3": note3_clean,
                 "Extra": {},
                 "Details": details
             }
