@@ -632,13 +632,6 @@ class AccountMove(models.Model):
         # La tasa en account.move es de solo lectura (calculada desde res.currency.rate);
         # no debe intentar sobrescribir inverse_company_rate en la tabla global de monedas.
         return
-            """self._onchange_quick_edit_line_ids()
-            self._compute_tax_totals()
-            self._compute_quick_encoding_vals()
-            self._onchange_quick_edit_line_ids()
-            container = {'records': self}
-            self._check_balanced(container)
-            self._onchange_partner_id()"""
 
 
 
