@@ -367,7 +367,7 @@ class AccountMove(models.Model):
                 
                 grand_total_conv = round(grand_total * exchange_rate, 2)
 
-            # Limpiar HTML del campo narration y dividir cada ~30 caracteres sin cortar palabras
+            # Limpiar HTML del campo narration y dividir cada ~42 caracteres sin cortar palabras
             note1_clean = ""
             note2_clean = ""
             note3_clean = ""
@@ -380,7 +380,7 @@ class AccountMove(models.Model):
                         wrapped_lines.extend(
                             textwrap.wrap(
                                 cleaned,
-                                width=30,
+                                width=42,
                                 break_long_words=False,
                                 break_on_hyphens=False,
                             )
