@@ -99,16 +99,41 @@ class AccountMove(models.Model):
                     "Actualice el campo RIF antes de confirmar la factura digital."
                 ) % (partner.display_name or ''))
 
+    def action_validate_moves_with_confirmation(self):
+        """Impide publicar facturas digitales con la acción nativa 'Confirmar asientos'
+        (que omite Unidigital y la asignación de correlativos fiscales)."""
+        digital_sales = self.filtered(
+            lambda m: m.company_id.usar_fact_digi
+            and m.move_type in ('out_invoice', 'out_refund', 'out_receipt')
+        )
+        if digital_sales:
+            raise UserError(_(
+                "Esta compañía utiliza Facturación Digital (Unidigital). "
+                "No se puede usar 'Confirmar asientos' para facturas de clientes.\n\n"
+                "Use la acción 'Confirmar Facturas' (en el menú Acciones) "
+                "o abra la factura y pulse el botón 'Confirmar'."
+            ))
+        return super().action_validate_moves_with_confirmation()
+
     def _restore_standard_sequences(self, seq_doc, old_doc_next, seq_ctrl, old_ctrl_next):
-        """Restaura secuencias 'standard' (PostgreSQL nextval) si el envío a Unidigital se revierte."""
-        if seq_doc and seq_doc.implementation == 'standard' and old_doc_next:
-            seq_doc.invalidate_recordset(['number_next_actual'])
-            if seq_doc.number_next_actual != old_doc_next:
-                seq_doc.sudo().write({'number_next_actual': old_doc_next})
-        if seq_ctrl and seq_ctrl.implementation == 'standard' and old_ctrl_next:
-            seq_ctrl.invalidate_recordset(['number_next_actual'])
-            if seq_ctrl.number_next_actual != old_ctrl_next:
-                seq_ctrl.sudo().write({'number_next_actual': old_ctrl_next})
+        """Restaura secuencias 'standard' (PostgreSQL nextval) con setval(..., false),
+        inmune a rollback(), para que nunca salten correlativos en errores masivos."""
+        for seq, old_val in ((seq_doc, old_doc_next), (seq_ctrl, old_ctrl_next)):
+            if not seq or seq.implementation != 'standard' or not old_val:
+                continue
+            seq_sudo = seq.sudo()
+            seq_sudo.invalidate_recordset(['number_next_actual'])
+            if seq_sudo.number_next_actual != old_val:
+                pg_seq_name = 'ir_sequence_%03d' % seq_sudo.id
+                self.env.cr.execute("SELECT to_regclass(%s)", (pg_seq_name,))
+                if self.env.cr.fetchone()[0]:
+                    self.env.cr.execute(
+                        "SELECT setval(%s, %s, false)",
+                        (pg_seq_name, int(old_val)),
+                    )
+                    seq_sudo.invalidate_recordset(['number_next_actual'])
+                else:
+                    seq_sudo.write({'number_next_actual': old_val})
 
     def confirmar2(self):
         for rec in self:

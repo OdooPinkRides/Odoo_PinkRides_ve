@@ -74,14 +74,25 @@ class AccountMoveMassConfirm(models.TransientModel):
             try:
                 if use_digital:
                     inv.confirmar2()
+                    stop_batch = False
                     if inv.state == 'posted':
                         confirmed_count += 1
                     else:
                         reason = inv.errorMessage or inv.information or _('Rechazada por Unidigital')
                         failed_details.append(f"ID {inv_id} ({partner_name}): {reason}")
+                        if (
+                            'EnsureNumberCorrelativeByDocumentType' in str(reason)
+                            or 'SucursalMustBeExist' in str(reason)
+                        ):
+                            stop_batch = True
                     # Persistimos inmediatamente cada factura procesada contra Unidigital
                     # para que un error posterior nunca revierta documentos ya emitidos fiscalmente.
                     self.env.cr.commit()
+                    if stop_batch:
+                        failed_details.append(
+                            _('Lote detenido automáticamente para proteger la correlatividad fiscal.')
+                        )
+                        break
                 else:
                     with self.env.cr.savepoint():
                         inv.action_post()
