@@ -7,7 +7,7 @@ _logger = logging.getLogger(__name__)
 
 class AccountMoveMassConfirm(models.TransientModel):
     _name = 'account.move.mass.confirm'
-    _description = 'Confirmación Masiva de Facturas'
+    _description = 'Confirmación de Facturas'
 
     date_from = fields.Date(string='Fecha desde')
     date_to = fields.Date(string='Fecha hasta')
