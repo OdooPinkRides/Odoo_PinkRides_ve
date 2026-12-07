@@ -5,7 +5,7 @@
         <field name="name">account.move.mass.confirm.form</field>
         <field name="model">account.move.mass.confirm</field>
         <field name="arch" type="xml">
-            <form string="Confirmar Facturas Masivamente">
+            <form string="Confirmar Facturas">
                 <group>
                     <group>
                         <field name="date_from"/>
@@ -16,6 +16,7 @@
                         <field name="company_id" invisible="1"/>
                     </group>
                 </group>
+                <!-- [DESACTIVADO TEMPORALMENTE - Pago automático para facturas de Contado]
                 <group string="Pago automático (Facturas de Contado)">
                     <group>
                         <field name="auto_register_contado_payment"/>
@@ -31,6 +32,7 @@
                                options="{'no_create': True, 'no_open': True}"/>
                     </group>
                 </group>
+                -->
                 <footer>
                     <button name="action_confirm_invoices" string="Confirmar y Enviar a Unidigital" type="object" class="btn-primary" data-hotkey="q"/>
                     <button string="Cancelar" class="btn-secondary" special="cancel" data-hotkey="z"/>
@@ -41,7 +43,7 @@
 
     <!-- Acción del Wizard (Menú general o acción en lista de facturas) -->
     <record id="action_account_move_mass_confirm" model="ir.actions.act_window">
-        <field name="name">Confirmar Facturas Masivamente</field>
+        <field name="name">Confirmar Facturas</field>
         <field name="res_model">account.move.mass.confirm</field>
         <field name="view_mode">form</field>
         <field name="target">new</field>
@@ -50,7 +52,7 @@
 
     <!-- Menú en Contabilidad para llamar al asistente sin selección -->
     <menuitem id="menu_account_move_mass_confirm"
-              name="Confirmación Masiva Facturas"
+              name="Confirmar Facturas"
               parent="account.menu_finance_entries"
               action="action_account_move_mass_confirm"
               sequence="25"/>

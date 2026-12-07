@@ -1,10 +1,11 @@
 {
     'name': 'Confirmation Invoice Masiva',
-    'version': '19.0.0.14.0',
+    'version': '19.0.0.16.0',
     'summary': 'Aprobacion de facturas Masivas',
     'description': """
-        Aprobacion de facturas Masivas, registro automático de método de pago para facturas de contado,
-        adjunto PDF fiscal Unidigital sin botón View Invoice, y campo Código en la ficha de contactos.
+        Aprobacion de facturas Masivas, adjunto PDF fiscal Unidigital sin botón View Invoice,
+        y campo Código en la ficha de contactos.
+        (Lógica de pago automático para facturas de contado comentada temporalmente para uso futuro).
     """,
     'category': 'Account',
     'author': 'Silicon Valley Latam coladorador:Ing.Marilynmillan',
