@@ -5,7 +5,7 @@
         <field name="name">account.move.mass.confirm.form</field>
         <field name="model">account.move.mass.confirm</field>
         <field name="arch" type="xml">
-            <form string="Confirmar Facturas Masivamente">
+            <form string="Confirmar Facturas">
                 <group>
                     <group>
                         <field name="date_from"/>
@@ -43,7 +43,7 @@
 
     <!-- Acción del Wizard (Menú general o acción en lista de facturas) -->
     <record id="action_account_move_mass_confirm" model="ir.actions.act_window">
-        <field name="name">Confirmar Facturas Masivamente</field>
+        <field name="name">Confirmar Facturas</field>
         <field name="res_model">account.move.mass.confirm</field>
         <field name="view_mode">form</field>
         <field name="target">new</field>
@@ -52,7 +52,7 @@
 
     <!-- Menú en Contabilidad para llamar al asistente sin selección -->
     <menuitem id="menu_account_move_mass_confirm"
-              name="Confirmación Masiva Facturas"
+              name="Confirmar Facturas"
               parent="account.menu_finance_entries"
               action="action_account_move_mass_confirm"
               sequence="25"/>
