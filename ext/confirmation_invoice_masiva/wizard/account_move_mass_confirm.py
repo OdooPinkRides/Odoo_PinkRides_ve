@@ -7,7 +7,7 @@ _logger = logging.getLogger(__name__)
 
 class AccountMoveMassConfirm(models.TransientModel):
     _name = 'account.move.mass.confirm'
-    _description = 'Confirmación de Facturas'
+    _description = 'Confirmación Masiva de Facturas'
 
     date_from = fields.Date(string='Fecha desde')
     date_to = fields.Date(string='Fecha hasta')
@@ -17,64 +17,71 @@ class AccountMoveMassConfirm(models.TransientModel):
         string='Compañía',
         default=lambda self: self.env.company,
     )
-    auto_register_contado_payment = fields.Boolean(
-        string='Registrar pago automático (Contado)',
-        default=True,
-        help='Si una factura a contado no tiene método de pago registrado, '
-             'se asigna automáticamente el diario y método indicados antes de confirmar.',
-    )
-    payment_journal_id = fields.Many2one(
-        'account.journal',
-        string='Diario de pago',
-        domain="[('type', 'in', ('bank', 'cash')), ('company_id', '=', company_id)]",
-        default=lambda self: self._default_payment_journal_id(),
-    )
-    payment_method_line_id = fields.Many2one(
-        'account.payment.method.line',
-        string='Método de pago',
-        domain="[('journal_id', '=', payment_journal_id), ('payment_type', '=', 'inbound')]",
-        default=lambda self: self._default_payment_method_line_id(),
-    )
 
-    @api.model
-    def _default_payment_journal_id(self):
-        return self.env['account.journal'].search(
-            [('type', '=', 'bank'), ('company_id', '=', self.env.company.id)],
-            order='sequence asc, id asc',
-            limit=1,
-        )
-
-    @api.model
-    def _default_payment_method_line_id(self):
-        journal = self._default_payment_journal_id()
-        return journal.inbound_payment_method_line_ids[:1] if journal else False
-
-    @api.onchange('payment_journal_id')
-    def _onchange_payment_journal_id(self):
-        if self.payment_journal_id:
-            self.payment_method_line_id = self.payment_journal_id.inbound_payment_method_line_ids[:1]
-        else:
-            self.payment_method_line_id = False
-
-    def _ensure_contado_payment_fact(self, inv, journal_id, method_line_id):
-        """Crea el registro en account.payment.fact para facturas de contado que aún no lo tienen."""
-        if (
-            inv.move_type != 'out_invoice'
-            or getattr(inv, 'cond_fact', False) != 'cont'
-            or inv.igtf_ids
-        ):
-            return self.env['account.payment.fact']
-        pay_date = inv.invoice_date or inv.date or fields.Date.context_today(self)
-        tasa = getattr(inv, 'tasa', 1.0) or 1.0
-        return self.env['account.payment.fact'].create({
-            'move_id': inv.id,
-            'account_journal_id': journal_id,
-            'account_payment_method_id': method_line_id,
-            'moneda': inv.currency_id.id,
-            'monta_a_pagar': inv.amount_total,
-            'tasa': tasa,
-            'fecha': pay_date,
-        })
+    # =========================================================================
+    # [DESACTIVADO TEMPORALMENTE - Pago automático para facturas de Contado]
+    # Descomentar estos campos, métodos y llamadas en action_confirm_invoices()
+    # (así como el bloque en wizard/account_move_mass_confirm_views.xml)
+    # si más adelante se vuelve a utilizar facturación masiva de contado.
+    # =========================================================================
+    # auto_register_contado_payment = fields.Boolean(
+    #     string='Registrar pago automático (Contado)',
+    #     default=True,
+    #     help='Si una factura a contado no tiene método de pago registrado, '
+    #          'se asigna automáticamente el diario y método indicados antes de confirmar.',
+    # )
+    # payment_journal_id = fields.Many2one(
+    #     'account.journal',
+    #     string='Diario de pago',
+    #     domain="[('type', 'in', ('bank', 'cash')), ('company_id', '=', company_id)]",
+    #     default=lambda self: self._default_payment_journal_id(),
+    # )
+    # payment_method_line_id = fields.Many2one(
+    #     'account.payment.method.line',
+    #     string='Método de pago',
+    #     domain="[('journal_id', '=', payment_journal_id), ('payment_type', '=', 'inbound')]",
+    #     default=lambda self: self._default_payment_method_line_id(),
+    # )
+    #
+    # @api.model
+    # def _default_payment_journal_id(self):
+    #     return self.env['account.journal'].search(
+    #         [('type', '=', 'bank'), ('company_id', '=', self.env.company.id)],
+    #         order='sequence asc, id asc',
+    #         limit=1,
+    #     )
+    #
+    # @api.model
+    # def _default_payment_method_line_id(self):
+    #     journal = self._default_payment_journal_id()
+    #     return journal.inbound_payment_method_line_ids[:1] if journal else False
+    #
+    # @api.onchange('payment_journal_id')
+    # def _onchange_payment_journal_id(self):
+    #     if self.payment_journal_id:
+    #         self.payment_method_line_id = self.payment_journal_id.inbound_payment_method_line_ids[:1]
+    #     else:
+    #         self.payment_method_line_id = False
+    #
+    # def _ensure_contado_payment_fact(self, inv, journal_id, method_line_id):
+    #     """Crea el registro en account.payment.fact para facturas de contado que aún no lo tienen."""
+    #     if (
+    #         inv.move_type != 'out_invoice'
+    #         or getattr(inv, 'cond_fact', False) != 'cont'
+    #         or inv.igtf_ids
+    #     ):
+    #         return self.env['account.payment.fact']
+    #     pay_date = inv.invoice_date or inv.date or fields.Date.context_today(self)
+    #     tasa = getattr(inv, 'tasa', 1.0) or 1.0
+    #     return self.env['account.payment.fact'].create({
+    #         'move_id': inv.id,
+    #         'account_journal_id': journal_id,
+    #         'account_payment_method_id': method_line_id,
+    #         'moneda': inv.currency_id.id,
+    #         'monta_a_pagar': inv.amount_total,
+    #         'tasa': tasa,
+    #         'fecha': pay_date,
+    #     })
 
     def action_confirm_invoices(self):
         self.ensure_one()
@@ -116,18 +123,18 @@ class AccountMoveMassConfirm(models.TransientModel):
                 },
             }
 
-        # Capturamos parámetros primitivos antes del ciclo con commit/rollback por factura
-        auto_pay = bool(self.auto_register_contado_payment)
-        journal_id = self.payment_journal_id.id if self.payment_journal_id else False
-        method_line_id = (
-            self.payment_method_line_id.id
-            if self.payment_method_line_id
-            else (
-                self.payment_journal_id.inbound_payment_method_line_ids[:1].id
-                if self.payment_journal_id
-                else False
-            )
-        )
+        # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
+        # auto_pay = bool(self.auto_register_contado_payment)
+        # journal_id = self.payment_journal_id.id if self.payment_journal_id else False
+        # method_line_id = (
+        #     self.payment_method_line_id.id
+        #     if self.payment_method_line_id
+        #     else (
+        #         self.payment_journal_id.inbound_payment_method_line_ids[:1].id
+        #         if self.payment_journal_id
+        #         else False
+        #     )
+        # )
 
         # Guardamos los IDs y etiquetas antes de iterar para soportar commit/rollback por factura
         invoice_items = [
@@ -143,9 +150,10 @@ class AccountMoveMassConfirm(models.TransientModel):
             if not inv.exists() or inv.state != 'draft':
                 continue
             try:
-                created_pf = self.env['account.payment.fact']
-                if auto_pay and journal_id and method_line_id:
-                    created_pf = self._ensure_contado_payment_fact(inv, journal_id, method_line_id)
+                # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
+                # created_pf = self.env['account.payment.fact']
+                # if auto_pay and journal_id and method_line_id:
+                #     created_pf = self._ensure_contado_payment_fact(inv, journal_id, method_line_id)
 
                 if use_digital:
                     inv.confirmar2()
@@ -153,8 +161,9 @@ class AccountMoveMassConfirm(models.TransientModel):
                     if inv.state == 'posted':
                         confirmed_count += 1
                     else:
-                        if created_pf and created_pf.exists() and not created_pf.payment_id:
-                            created_pf.unlink()
+                        # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
+                        # if created_pf and created_pf.exists() and not created_pf.payment_id:
+                        #     created_pf.unlink()
                         reason = inv.errorMessage or inv.information or _('Rechazada por Unidigital')
                         failed_details.append(f"ID {inv_id} ({partner_name}): {reason}")
                         if (
