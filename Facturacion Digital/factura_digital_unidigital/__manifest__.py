@@ -3,7 +3,7 @@
 
 {
         'name': 'Factura Digital Unidigital',
-        'version': '19.0.1.3',
+        'version': '19.0.1.4',
         'author': 'Ing. Darrell Sojo',
         'contribuitors': "Darrell Sojo <dsojo.tanfe@gmail.com>",
         'summary': '',

@@ -200,8 +200,8 @@ class AccountMove(models.Model):
         for move in self:
             company = move.company_id.sudo()
 
-            # 1. Obtener Token y Serie
-            company.unidg_get_token()
+            # 1. Reutilizar Token JWT vigente (o solicitar uno nuevo si expiró/falta)
+            company.unidg_ensure_token()
             if not company.unidg_jwt_token or not company.seriestrongid:
                 raise UserError(_("No se pudo obtener el Token o la Serie de Unidigital."))
 
@@ -504,17 +504,24 @@ class AccountMove(models.Model):
             # Guardar JSON para auditoría
             move.json_enviado = json.dumps(payload, indent=4, ensure_ascii=False)
 
-            # 7. Envío HTTP
+            # 7. Envío HTTP (reutilizando sesión Keep-Alive si estamos en lote masivo)
             target_url = move.company_id.url + move.company_id.enpoint_emision
             headers = {
                 "Authorization": f"Bearer {company.unidg_jwt_token}",
                 "Content-Type": "application/json",
                 "Accept": "application/json"
             }
+            http_client = company._get_unidigital_http_client()
+            payload_json = json.dumps(payload)
 
             try:
                 _logger.info("Unidigital: Enviando documento %s a %s", move.name, target_url)
-                response = requests.post(target_url, data=json.dumps(payload), headers=headers, timeout=20)
+                response = http_client.post(target_url, data=payload_json, headers=headers, timeout=20)
+                if response.status_code == 401:
+                    _logger.info("Unidigital: Token expirado/401 al emitir %s; renovando y reintentando.", move.name)
+                    company.unidg_ensure_token(force=True)
+                    headers["Authorization"] = f"Bearer {company.unidg_jwt_token}"
+                    response = http_client.post(target_url, data=payload_json, headers=headers, timeout=20)
                 
                 # Guarda el status code HTTP (200, 405, 500, etc.)
                 http_status = response.status_code

@@ -145,52 +145,59 @@ class AccountMoveMassConfirm(models.TransientModel):
         confirmed_count = 0
         failed_details = []
 
-        for inv_id, partner_name, use_digital in invoice_items:
-            inv = self.env['account.move'].browse(inv_id)
-            if not inv.exists() or inv.state != 'draft':
-                continue
-            try:
-                # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
-                # created_pf = self.env['account.payment.fact']
-                # if auto_pay and journal_id and method_line_id:
-                #     created_pf = self._ensure_contado_payment_fact(inv, journal_id, method_line_id)
+        has_digital = any(use_digital for _, _, use_digital in invoice_items)
+        company_sudo = self.company_id.sudo()
+        with company_sudo._unidigital_http_session():
+            if has_digital and not company_sudo._is_unidg_token_valid():
+                company_sudo.unidg_get_token()
+                self.env.cr.commit()
 
-                if use_digital:
-                    inv.confirmar2()
-                    stop_batch = False
-                    if inv.state == 'posted':
-                        confirmed_count += 1
+            for inv_id, partner_name, use_digital in invoice_items:
+                inv = self.env['account.move'].browse(inv_id)
+                if not inv.exists() or inv.state != 'draft':
+                    continue
+                try:
+                    # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
+                    # created_pf = self.env['account.payment.fact']
+                    # if auto_pay and journal_id and method_line_id:
+                    #     created_pf = self._ensure_contado_payment_fact(inv, journal_id, method_line_id)
+
+                    if use_digital:
+                        inv.confirmar2()
+                        stop_batch = False
+                        if inv.state == 'posted':
+                            confirmed_count += 1
+                        else:
+                            # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
+                            # if created_pf and created_pf.exists() and not created_pf.payment_id:
+                            #     created_pf.unlink()
+                            reason = inv.errorMessage or inv.information or _('Rechazada por Unidigital')
+                            failed_details.append(f"ID {inv_id} ({partner_name}): {reason}")
+                            if (
+                                'EnsureNumberCorrelativeByDocumentType' in str(reason)
+                                or 'SucursalMustBeExist' in str(reason)
+                            ):
+                                stop_batch = True
+                        # Persistimos inmediatamente cada factura procesada contra Unidigital
+                        # para que un error posterior nunca revierta documentos ya emitidos fiscalmente.
+                        self.env.cr.commit()
+                        if stop_batch:
+                            failed_details.append(
+                                _('Lote detenido automáticamente para proteger la correlatividad fiscal.')
+                            )
+                            break
                     else:
-                        # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
-                        # if created_pf and created_pf.exists() and not created_pf.payment_id:
-                        #     created_pf.unlink()
-                        reason = inv.errorMessage or inv.information or _('Rechazada por Unidigital')
-                        failed_details.append(f"ID {inv_id} ({partner_name}): {reason}")
-                        if (
-                            'EnsureNumberCorrelativeByDocumentType' in str(reason)
-                            or 'SucursalMustBeExist' in str(reason)
-                        ):
-                            stop_batch = True
-                    # Persistimos inmediatamente cada factura procesada contra Unidigital
-                    # para que un error posterior nunca revierta documentos ya emitidos fiscalmente.
-                    self.env.cr.commit()
-                    if stop_batch:
-                        failed_details.append(
-                            _('Lote detenido automáticamente para proteger la correlatividad fiscal.')
-                        )
-                        break
-                else:
-                    with self.env.cr.savepoint():
-                        inv.action_post()
-                    confirmed_count += 1
-                    self.env.cr.commit()
-            except Exception as err:
-                self.env.cr.rollback()
-                _logger.warning(
-                    "Confirmación masiva: error en factura ID %s (%s): %s",
-                    inv_id, partner_name, err,
-                )
-                failed_details.append(f"ID {inv_id} ({partner_name}): {err}")
+                        with self.env.cr.savepoint():
+                            inv.action_post()
+                        confirmed_count += 1
+                        self.env.cr.commit()
+                except Exception as err:
+                    self.env.cr.rollback()
+                    _logger.warning(
+                        "Confirmación masiva: error en factura ID %s (%s): %s",
+                        inv_id, partner_name, err,
+                    )
+                    failed_details.append(f"ID {inv_id} ({partner_name}): {err}")
 
         if failed_details:
             preview_errors = '\n'.join(failed_details[:5])
