@@ -4,6 +4,7 @@ import json
 import logging
 import requests
 import textwrap
+import time
 
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError
@@ -516,12 +517,36 @@ class AccountMove(models.Model):
 
             try:
                 _logger.info("Unidigital: Enviando documento %s a %s", move.name, target_url)
-                response = http_client.post(target_url, data=payload_json, headers=headers, timeout=20)
+
+                def _send_once():
+                    return http_client.post(target_url, data=payload_json, headers=headers, timeout=20)
+
+                try:
+                    response = _send_once()
+                except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError) as net_err:
+                    # La conexión no se estableció con Unidigital: es seguro reintentar 1 vez tras 2 s.
+                    # (ReadTimeout NO se reintenta automáticamente para evitar duplicar un doc ya procesado).
+                    _logger.warning(
+                        "Unidigital: Error de conexión al emitir %s (%s); reintentando en 2s...",
+                        move.name, net_err,
+                    )
+                    time.sleep(2.0)
+                    response = _send_once()
+
                 if response.status_code == 401:
                     _logger.info("Unidigital: Token expirado/401 al emitir %s; renovando y reintentando.", move.name)
                     company.unidg_ensure_token(force=True)
                     headers["Authorization"] = f"Bearer {company.unidg_jwt_token}"
-                    response = http_client.post(target_url, data=payload_json, headers=headers, timeout=20)
+                    response = _send_once()
+                elif response.status_code in (500, 502, 503, 504):
+                    resp_lower = (response.text or '').lower()
+                    if 'ensurenumbercorrelative' not in resp_lower and 'duplicate' not in resp_lower:
+                        _logger.warning(
+                            "Unidigital: Respuesta transitoria HTTP %s al emitir %s; reintentando en 2s...",
+                            response.status_code, move.name,
+                        )
+                        time.sleep(2.0)
+                        response = _send_once()
                 
                 # Guarda el status code HTTP (200, 405, 500, etc.)
                 http_status = response.status_code
