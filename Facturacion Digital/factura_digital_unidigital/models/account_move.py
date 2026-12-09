@@ -116,25 +116,70 @@ class AccountMove(models.Model):
             ))
         return super().action_validate_moves_with_confirmation()
 
-    def _restore_standard_sequences(self, seq_doc, old_doc_next, seq_ctrl, old_ctrl_next):
+    def _get_max_posted_seq_number(self, journal, field_name, prefix=''):
+        """Devuelve el mayor número correlativo ya publicado (state='posted')
+        en el diario, como piso fiscal mínimo para restauraciones de secuencia."""
+        if not journal or field_name not in ('invoice_number_next', 'invoice_number_control'):
+            return 0
+        self.env.cr.execute(
+            f"""
+            SELECT {field_name}
+            FROM account_move
+            WHERE journal_id = %s
+              AND state = 'posted'
+              AND move_type IN ('out_invoice', 'out_refund', 'out_receipt')
+              AND {field_name} IS NOT NULL
+              AND {field_name} <> ''
+            """,
+            (journal.id,),
+        )
+        max_num = 0
+        pref = prefix or ''
+        for (raw_val,) in self.env.cr.fetchall():
+            val = str(raw_val or '').strip()
+            if pref and val.startswith(pref):
+                val = val[len(pref):]
+            digits = ''.join(ch for ch in val if ch.isdigit())
+            if digits:
+                num = int(digits)
+                if num > max_num:
+                    max_num = num
+        return max_num
+
+    def _restore_standard_sequences(self, seq_doc, old_doc_next, seq_ctrl, old_ctrl_next, journal=None):
         """Restaura secuencias 'standard' (PostgreSQL nextval) con setval(..., false),
-        inmune a rollback(), para que nunca salten correlativos en errores masivos."""
-        for seq, old_val in ((seq_doc, old_doc_next), (seq_ctrl, old_ctrl_next)):
+        inmune a rollback(), aplicando piso fiscal (>= max_publicado + 1) para que
+        nunca pueda retroceder una secuencia a un número ya emitido."""
+        items = (
+            (seq_doc, old_doc_next, 'invoice_number_next'),
+            (seq_ctrl, old_ctrl_next, 'invoice_number_control'),
+        )
+        for seq, old_val, move_field in items:
             if not seq or seq.implementation != 'standard' or not old_val:
                 continue
+            target_val = int(old_val)
             seq_sudo = seq.sudo()
             seq_sudo.invalidate_recordset(['number_next_actual'])
-            if seq_sudo.number_next_actual != old_val:
+            if journal:
+                max_posted = self._get_max_posted_seq_number(journal, move_field, seq_sudo.prefix or '')
+                if max_posted and target_val <= max_posted:
+                    _logger.warning(
+                        "Unidigital: Protección correlativa evitó retroceder secuencia '%s' "
+                        "a %s (máximo publicado=%s); se fija en %s.",
+                        seq_sudo.name, target_val, max_posted, max_posted + 1,
+                    )
+                    target_val = max_posted + 1
+            if seq_sudo.number_next_actual != target_val:
                 pg_seq_name = 'ir_sequence_%03d' % seq_sudo.id
                 self.env.cr.execute("SELECT to_regclass(%s)", (pg_seq_name,))
                 if self.env.cr.fetchone()[0]:
                     self.env.cr.execute(
                         "SELECT setval(%s, %s, false)",
-                        (pg_seq_name, int(old_val)),
+                        (pg_seq_name, target_val),
                     )
                     seq_sudo.invalidate_recordset(['number_next_actual'])
                 else:
-                    seq_sudo.write({'number_next_actual': old_val})
+                    seq_sudo.write({'number_next_actual': target_val})
 
     def confirmar2(self):
         for rec in self:
@@ -142,6 +187,15 @@ class AccountMove(models.Model):
                 continue
 
             rec.valida_pagos_progra_contado()
+
+            # Serializar emisión digital por diario para impedir carreras de correlativos
+            # ante doble clic o múltiples pestañas simultáneas.
+            lock_key = 918273000 + int(rec.journal_id.id or 0)
+            self.env.cr.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+
+            rec.invalidate_recordset(['state', 'code', 'hasErrors'])
+            if rec.state != 'draft':
+                continue
 
             # Si el documento ya fue aprobado previamente por Unidigital,
             # solo confirmamos en Odoo sin reenviar a la imprenta digital.
@@ -153,6 +207,10 @@ class AccountMove(models.Model):
 
             seq_doc = rec.journal_id.doc_sequence_id.sudo()
             seq_ctrl = rec.journal_id.ctrl_sequence_id.sudo()
+            if seq_doc:
+                seq_doc.invalidate_recordset(['number_next_actual'])
+            if seq_ctrl:
+                seq_ctrl.invalidate_recordset(['number_next_actual'])
             old_doc_next = seq_doc.number_next_actual if seq_doc else False
             old_ctrl_next = seq_ctrl.number_next_actual if seq_ctrl else False
 
@@ -178,11 +236,15 @@ class AccountMove(models.Model):
                         raise _UnidigitalRejected()
             except _UnidigitalRejected:
                 rec.invalidate_recordset()
-                rec._restore_standard_sequences(seq_doc, old_doc_next, seq_ctrl, old_ctrl_next)
+                rec._restore_standard_sequences(
+                    seq_doc, old_doc_next, seq_ctrl, old_ctrl_next, journal=rec.journal_id
+                )
                 if api_error_vals:
                     rec.write(api_error_vals)
             except Exception:
-                rec._restore_standard_sequences(seq_doc, old_doc_next, seq_ctrl, old_ctrl_next)
+                rec._restore_standard_sequences(
+                    seq_doc, old_doc_next, seq_ctrl, old_ctrl_next, journal=rec.journal_id
+                )
                 raise
 
     def valida_pagos_progra_contado(self):

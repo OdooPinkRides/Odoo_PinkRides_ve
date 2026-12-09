@@ -196,109 +196,134 @@ class AccountMoveMassConfirm(models.TransientModel):
 
         has_digital = any(use_digital for _, _, use_digital in invoice_items)
         company_sudo = self.company_id.sudo()
-        with company_sudo._unidigital_http_session():
-            # Pre-flight: validar token y conectividad con Unidigital ANTES de tocar la 1.ª factura
-            if has_digital and not company_sudo._is_unidg_token_valid():
-                company_sudo.unidg_get_token()
-                self.env.cr.commit()
-                if not company_sudo._is_unidg_token_valid():
-                    err_detail = company_sudo.mensaje or _('No se pudo obtener el Token o la Serie de Unidigital.')
-                    return {
-                        'type': 'ir.actions.client',
-                        'tag': 'display_notification',
-                        'params': {
-                            'title': _('Unidigital no disponible'),
-                            'message': _(
-                                'Se detuvo antes de procesar ninguna factura (0 afectadas).\n'
-                                'Código %(code)s: %(msg)s',
-                                code=company_sudo.codigo or 'ERR',
-                                msg=err_detail,
-                            ),
-                            'type': 'danger',
-                            'sticky': True,
-                        },
-                    }
+        batch_lock_key = 918274000 + int(company_sudo.id or 0)
+        self.env.cr.execute("SELECT pg_try_advisory_lock(%s)", (batch_lock_key,))
+        if not self.env.cr.fetchone()[0]:
+            return {
+                'type': 'ir.actions.client',
+                'tag': 'display_notification',
+                'params': {
+                    'title': _('Confirmación masiva en curso'),
+                    'message': _(
+                        'Ya existe otra confirmación masiva ejecutándose para esta compañía. '
+                        'Espere a que finalice antes de iniciar un nuevo lote para proteger los correlativos fiscales.'
+                    ),
+                    'type': 'warning',
+                    'sticky': True,
+                },
+            }
 
-            for idx, (inv_id, partner_name, use_digital) in enumerate(invoice_items):
-                # Tope anti-timeout de Odoo.sh (75 s): detiene limpiamente antes del límite HTTP de 120 s
-                if processed_count > 0 and (time.monotonic() - start_ts) >= MAX_RUN_SECONDS:
-                    paused_for_timeout = True
-                    break
+        try:
+            with company_sudo._unidigital_http_session():
+                # Pre-flight: validar token y conectividad con Unidigital ANTES de tocar la 1.ª factura
+                if has_digital and not company_sudo._is_unidg_token_valid():
+                    company_sudo.unidg_get_token()
+                    self.env.cr.commit()
+                    if not company_sudo._is_unidg_token_valid():
+                        err_detail = company_sudo.mensaje or _('No se pudo obtener el Token o la Serie de Unidigital.')
+                        return {
+                            'type': 'ir.actions.client',
+                            'tag': 'display_notification',
+                            'params': {
+                                'title': _('Unidigital no disponible'),
+                                'message': _(
+                                    'Se detuvo antes de procesar ninguna factura (0 afectadas).\n'
+                                    'Código %(code)s: %(msg)s',
+                                    code=company_sudo.codigo or 'ERR',
+                                    msg=err_detail,
+                                ),
+                                'type': 'danger',
+                                'sticky': True,
+                            },
+                        }
 
-                inv = self.env['account.move'].browse(inv_id)
-                if not inv.exists() or inv.state != 'draft':
-                    continue
+                for idx, (inv_id, partner_name, use_digital) in enumerate(invoice_items):
+                    # Tope anti-timeout de Odoo.sh (75 s): detiene limpiamente antes del límite HTTP de 120 s
+                    if processed_count > 0 and (time.monotonic() - start_ts) >= MAX_RUN_SECONDS:
+                        paused_for_timeout = True
+                        break
 
-                processed_count += 1
-                try:
-                    # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
-                    # created_pf = self.env['account.payment.fact']
-                    # if auto_pay and journal_id and method_line_id:
-                    #     created_pf = self._ensure_contado_payment_fact(inv, journal_id, method_line_id)
+                    inv = self.env['account.move'].browse(inv_id)
+                    inv.invalidate_recordset(['state'])
+                    if not inv.exists() or inv.state != 'draft':
+                        continue
 
-                    if use_digital:
-                        inv.confirmar2()
-                        stop_batch = False
-                        stop_reason = ''
-                        if inv.state == 'posted':
-                            confirmed_count += 1
-                            consecutive_infra_errors = 0
-                        else:
-                            # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
-                            # if created_pf and created_pf.exists() and not created_pf.payment_id:
-                            #     created_pf.unlink()
-                            reason = inv.errorMessage or inv.information or _('Rechazada por Unidigital')
-                            failed_details.append(f"ID {inv_id} ({partner_name}): {reason}")
-                            if (
-                                'EnsureNumberCorrelativeByDocumentType' in str(reason)
-                                or 'SucursalMustBeExist' in str(reason)
-                            ):
-                                stop_batch = True
-                                stop_reason = _(
-                                    'Lote detenido automáticamente para proteger la correlatividad fiscal.'
-                                )
-                            elif self._is_infra_error(inv.code, reason):
-                                consecutive_infra_errors += 1
-                                if consecutive_infra_errors >= MAX_CONSECUTIVE_INFRA_ERRORS:
+                    processed_count += 1
+                    try:
+                        # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
+                        # created_pf = self.env['account.payment.fact']
+                        # if auto_pay and journal_id and method_line_id:
+                        #     created_pf = self._ensure_contado_payment_fact(inv, journal_id, method_line_id)
+
+                        if use_digital:
+                            inv.confirmar2()
+                            stop_batch = False
+                            stop_reason = ''
+                            if inv.state == 'posted':
+                                confirmed_count += 1
+                                consecutive_infra_errors = 0
+                            else:
+                                # [DESACTIVADO TEMPORALMENTE - Pago automático Contado]
+                                # if created_pf and created_pf.exists() and not created_pf.payment_id:
+                                #     created_pf.unlink()
+                                reason = inv.errorMessage or inv.information or _('Rechazada por Unidigital')
+                                failed_details.append(f"ID {inv_id} ({partner_name}): {reason}")
+                                if (
+                                    'EnsureNumberCorrelativeByDocumentType' in str(reason)
+                                    or 'SucursalMustBeExist' in str(reason)
+                                ):
                                     stop_batch = True
                                     stop_reason = _(
-                                        'Lote detenido automáticamente tras %s errores consecutivos de servidor/conexión '
-                                        'en Unidigital. Verifique la disponibilidad del servicio y vuelva a intentar.'
+                                        'Lote detenido automáticamente para proteger la correlatividad fiscal.'
+                                    )
+                                elif self._is_infra_error(inv.code, reason):
+                                    consecutive_infra_errors += 1
+                                    if consecutive_infra_errors >= MAX_CONSECUTIVE_INFRA_ERRORS:
+                                        stop_batch = True
+                                        stop_reason = _(
+                                            'Lote detenido automáticamente tras %s errores consecutivos de servidor/conexión '
+                                            'en Unidigital. Verifique la disponibilidad del servicio y vuelva a intentar.'
+                                        ) % MAX_CONSECUTIVE_INFRA_ERRORS
+                                else:
+                                    consecutive_infra_errors = 0
+                            # Persistimos inmediatamente cada factura procesada contra Unidigital
+                            # para que un error posterior nunca revierta documentos ya emitidos fiscalmente.
+                            self.env.cr.commit()
+                            if stop_batch:
+                                failed_details.append(stop_reason)
+                                break
+                            if INTER_INVOICE_DELAY and idx < len(invoice_items) - 1:
+                                time.sleep(INTER_INVOICE_DELAY)
+                        else:
+                            with self.env.cr.savepoint():
+                                inv.action_post()
+                            confirmed_count += 1
+                            self.env.cr.commit()
+                    except Exception as err:
+                        self.env.cr.rollback()
+                        _logger.warning(
+                            "Confirmación masiva: error en factura ID %s (%s): %s",
+                            inv_id, partner_name, err,
+                        )
+                        failed_details.append(f"ID {inv_id} ({partner_name}): {err}")
+                        if self._is_infra_error('', err):
+                            consecutive_infra_errors += 1
+                            if consecutive_infra_errors >= MAX_CONSECUTIVE_INFRA_ERRORS:
+                                failed_details.append(
+                                    _(
+                                        'Lote detenido automáticamente tras %s errores consecutivos de conexión '
+                                        'con Unidigital.'
                                     ) % MAX_CONSECUTIVE_INFRA_ERRORS
-                            else:
-                                consecutive_infra_errors = 0
-                        # Persistimos inmediatamente cada factura procesada contra Unidigital
-                        # para que un error posterior nunca revierta documentos ya emitidos fiscalmente.
-                        self.env.cr.commit()
-                        if stop_batch:
-                            failed_details.append(stop_reason)
-                            break
-                        if INTER_INVOICE_DELAY and idx < len(invoice_items) - 1:
-                            time.sleep(INTER_INVOICE_DELAY)
-                    else:
-                        with self.env.cr.savepoint():
-                            inv.action_post()
-                        confirmed_count += 1
-                        self.env.cr.commit()
-                except Exception as err:
-                    self.env.cr.rollback()
-                    _logger.warning(
-                        "Confirmación masiva: error en factura ID %s (%s): %s",
-                        inv_id, partner_name, err,
-                    )
-                    failed_details.append(f"ID {inv_id} ({partner_name}): {err}")
-                    if self._is_infra_error('', err):
-                        consecutive_infra_errors += 1
-                        if consecutive_infra_errors >= MAX_CONSECUTIVE_INFRA_ERRORS:
-                            failed_details.append(
-                                _(
-                                    'Lote detenido automáticamente tras %s errores consecutivos de conexión '
-                                    'con Unidigital.'
-                                ) % MAX_CONSECUTIVE_INFRA_ERRORS
-                            )
-                            break
-                    else:
-                        consecutive_infra_errors = 0
+                                )
+                                break
+                        else:
+                            consecutive_infra_errors = 0
+        finally:
+            try:
+                self.env.cr.execute("SELECT pg_advisory_unlock(%s)", (batch_lock_key,))
+            except Exception:
+                self.env.cr.rollback()
+                self.env.cr.execute("SELECT pg_advisory_unlock(%s)", (batch_lock_key,))
 
         elapsed = time.monotonic() - start_ts
         remaining_count = max(total_matching - confirmed_count, 0)
